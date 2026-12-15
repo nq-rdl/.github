@@ -5,12 +5,25 @@ name: Auto Slack review notifier
 # whenever any review is requested on a PR.
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      runner:
+        required: false
+        type: string
+        default: ''
+        description: >-
+          Runner label override. Empty (the default) picks gh-arc-runners for
+          private callers and ubuntu-latest for public ones.
 
 jobs:
   notify:
     if: github.event.requested_reviewer != null || github.event.requested_team != null
-    runs-on: ubuntu-latest
+    # Evaluated in the CALLER's context: in a reusable workflow, `github.event` is
+    # the caller's event and hosted-runner billing is the caller's. Private callers
+    # cannot start GitHub-hosted jobs, so they use the org's self-hosted runner set
+    # (gh-arc-runners); public callers stay on free hosted runners. A caller can
+    # force a label with `with: { runner: ... }`.
+    runs-on: ${{ inputs.runner || (github.event.repository.private && 'gh-arc-runners' || 'ubuntu-latest') }}
     steps:
       - name: Build payload and post to Slack
         env:

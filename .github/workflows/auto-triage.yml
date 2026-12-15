@@ -17,24 +17,75 @@ on:
         type: string
         default: ''
         description: GitHub username of the domain lead (leave empty to skip assignment)
+      runner:
+        required: false
+        type: string
+        default: ''
+        description: >-
+          Runner label override. Empty (the default) picks gh-arc-runners for
+          private callers and ubuntu-latest for public ones.
 
 jobs:
   triage:
-    runs-on: ubuntu-latest
+    # Evaluated in the CALLER's context: in a reusable workflow, `github.event` is
+    # the caller's event and hosted-runner billing is the caller's. Private callers
+    # cannot start GitHub-hosted jobs, so they use the org's self-hosted runner set
+    # (gh-arc-runners); public callers stay on free hosted runners. A caller can
+    # force a label with `with: { runner: ... }`.
+    runs-on: ${{ inputs.runner || (github.event.repository.private && 'gh-arc-runners' || 'ubuntu-latest') }}
     steps:
+      # The self-hosted image has no gh; hosted images do. Inline on purpose:
+      # public callers resolve this workflow too, so it must not use a private
+      # action. Pinned version and SHA-256 (from the release's API `digest`); a
+      # checksums file downloaded from the same host would authenticate nothing.
+      - name: Install gh (self-hosted runners only)
+        if: runner.environment == 'self-hosted'
+        env:
+          GH_VERSION: 2.107.0
+          GH_SHA256: 3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
+        run: |
+          set -euo pipefail
+          if command -v gh >/dev/null 2>&1; then
+            echo "Using $(command -v gh) ($(gh --version | head -1))"
+            exit 0
+          fi
+          dir="$RUNNER_TEMP/gh-$GH_VERSION"
+          tarball="gh_${GH_VERSION}_linux_amd64.tar.gz"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/$tarball" \
+            "https://github.com/cli/cli/releases/download/v$GH_VERSION/$tarball"
+          echo "$GH_SHA256  $dir/$tarball" | sha256sum -c -
+          tar -xzf "$dir/$tarball" -C "$dir"
+          echo "$dir/gh_${GH_VERSION}_linux_amd64/bin" >> "$GITHUB_PATH"
+          "$dir/gh_${GH_VERSION}_linux_amd64/bin/gh" --version | head -1
+
       - name: Mint App installation token
         id: app-token
         # actions/create-github-app-token v3.1.1
         uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3
+        env:
+          # Node 24 honours HTTP(S)_PROXY only with this (action README, "Proxy
+          # support"). Self-hosted runners reach GitHub through a proxy; no-op on hosted.
+          NODE_USE_ENV_PROXY: '1'
         with:
           client-id: ${{ vars.PROJECT_BOT_CLIENT_ID }}
           private-key: ${{ secrets.PROJECT_BOT_PRIVATE_KEY }}
           owner: nq-rdl
+          # Least privilege: only the calling repo, and only what the steps below
+          # use (org Project #1 items and fields; issue and PR assignees). The
+          # org-level project permission is kept: add-to-project and the field
+          # updates need it.
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-pull-requests: write
+          permission-organization-projects: write
 
       - name: Add issue or PR to org project #1
         id: add
         # actions/add-to-project v2.0.0
         uses: actions/add-to-project@5afcf98fcd03f1c2f92c3c83f58ae24323cc57fd
+        env:
+          NODE_USE_ENV_PROXY: '1'  # Node 24 action calling the API; no-op on hosted
         with:
           project-url: https://github.com/orgs/nq-rdl/projects/1
           github-token: ${{ steps.app-token.outputs.token }}
